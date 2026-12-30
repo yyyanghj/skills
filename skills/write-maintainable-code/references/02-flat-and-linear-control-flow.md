@@ -1,191 +1,93 @@
 # Flat and Linear Control Flow
 
-Keep execution flat, linear, and local. A reader should be able to trace the path from entry point to effect from top to bottom without repeatedly jumping across branches, callbacks, helpers, or files.
+A reader has to remember each open condition until its branch ends. Close cases that cannot continue, then show the main operation once. Keep nesting when it expresses a real scope, such as the lifetime of a resource.
 
-Flat control flow does not mean placing everything in one function. Keep meaningful boundaries, but do not create one-off helpers whose only effect is forcing the reader to jump elsewhere for a local detail.
+## Flatten preconditions without changing behavior
 
-## Prefer
+Check edit permission before checking whether a document is locked. A caller without permission must get the same error regardless of lock state.
 
-- Guard clauses for invalid state and edge cases.
-- One visible orchestrator that calls meaningful operations in execution order.
-- Direct local variables, loops, and branches.
-- Short one-use expressions kept near the code that needs them.
-- State changes close to the conditions that trigger them.
-- Helpers that own real logic, policy, stable behavior repeated across current callers, or an unstable dependency boundary.
-
-## Avoid
-
-- Deeply nested `if`, `else`, or callback chains.
-- One-off helpers that only rename a value, access one property, or forward one call.
-- Splitting a local flow into many single-call steps.
-- Callback parameters whose only purpose is to continue synchronous execution elsewhere.
-- Dispatcher chains that forward to another dispatcher.
-- Forcing readers to bounce across files to reconstruct one execution path.
-- Hiding important branches behind vague helper names.
-
-## Design and Review Check
-
-Use these questions while designing the flow and reviewing the implementation:
-
-- Can a reader follow the main path from top to bottom?
-- Is the happy path visually dominant?
-- Are important branches and state changes visible near their effects?
-- Does each helper own meaningful logic, policy, stable behavior repeated across current callers, or a real boundary?
-- Would inlining a one-use helper make the code easier to trace?
-- Does the design introduce callbacks or files that only continue the same synchronous flow?
-
-## Examples
-
-### Example: Flatten Branches
-
-Avoid nested control flow:
+### Before
 
 ```ts
-function saveUser(user: User | null): void {
-  if (user) {
-    if (user.isActive) {
-      if (user.canEdit) {
-        persistUser(user);
-      } else {
-        throw new Error("User cannot edit");
-      }
+interface DocumentAccess {
+  canEdit: boolean;
+  isLocked: boolean;
+}
+
+function saveDocument(access: DocumentAccess, persist: () => void): void {
+  if (access.canEdit) {
+    if (!access.isLocked) {
+      persist();
     } else {
-      throw new Error("User is inactive");
+      throw new Error("Document is locked");
     }
   } else {
-    throw new Error("User is required");
+    throw new Error("Edit permission required");
   }
 }
 ```
 
-Prefer guard clauses with the same failure behavior:
+### After
 
 ```ts
-function saveUser(user: User | null): void {
-  if (!user) throw new Error("User is required");
-  if (!user.isActive) throw new Error("User is inactive");
-  if (!user.canEdit) throw new Error("User cannot edit");
+interface DocumentAccess {
+  canEdit: boolean;
+  isLocked: boolean;
+}
 
-  persistUser(user);
+function saveDocument(access: DocumentAccess, persist: () => void): void {
+  if (!access.canEdit) throw new Error("Edit permission required");
+  if (access.isLocked) throw new Error("Document is locked");
+
+  persist();
 }
 ```
 
-### Example: One-Use Helper
+Check the case where both guards apply. Reversing them would disclose lock state. Keep persistence errors visible to the caller and ensure the write occurs exactly once on the successful path.
 
-Avoid a helper that only hides a local property access:
+## Name the decision hidden in an expression
 
-```ts
-function getReceiptEmail(order: Order): string {
-  return order.customer.email;
-}
+Domestic shipping costs 500 cents, waived for members or orders of at least 5,000 cents. International shipping always costs 2,500 cents.
 
-function completeCheckout(order: Order): void {
-  persistOrder(order);
-  sendReceipt(getReceiptEmail(order), order.id);
-}
-```
-
-Prefer keeping the detail at its single point of use:
+### Before
 
 ```ts
-function completeCheckout(order: Order): void {
-  persistOrder(order);
-  sendReceipt(order.customer.email, order.id);
-}
-```
-
-### Example: Traceable Execution Path
-
-Avoid callback wrappers that make one synchronous checkout flow jump between files.
-
-`checkout.ts`:
-
-```ts
-import { chargePayment, loadCart, reserveInventory } from "./checkout-steps.js";
-
-loadCart((cart) => {
-  const order = startCheckout(cart);
-  validateOrder(order);
-
-  reserveInventory(order, () => {
-    chargePayment(calculateTotal(order));
-    sendReceipt(order);
-    finishCheckout(order);
-  });
-});
-```
-
-`checkout-steps.ts`:
-
-```ts
-import { readCart, writeInventoryReservation } from "./checkout-store.js";
-import { submitPayment } from "./payment-gateway.js";
-
-export function loadCart(next: (cart: Cart) => void): void {
-  next(readCart());
-}
-
-export function reserveInventory(order: Order, next: () => void): void {
-  writeInventoryReservation(order);
-  next();
-}
-
-export function chargePayment(total: number): void {
-  submitPayment(total);
-}
-```
-
-Prefer one visible orchestrator that calls the real boundaries directly:
-
-```ts
-import { readCart, writeInventoryReservation } from "./checkout-store.js";
-import { submitPayment } from "./payment-gateway.js";
-
-function runCheckout(): void {
-  const cart = readCart();
-  const order = startCheckout(cart);
-  validateOrder(order);
-  writeInventoryReservation(order);
-  submitPayment(calculateTotal(order));
-  sendReceipt(order);
-  finishCheckout(order);
-}
-
-runCheckout();
-```
-
-### Example: Nested Ternary
-
-Given:
-
-```ts
-interface ShippingOrder {
+interface Order {
   isInternational: boolean;
-  totalInCents: number;
+  isMember: boolean;
+  subtotalCents: number;
 }
-```
 
-Avoid compressing several business rules into a nested expression:
-
-```ts
-function calculateShippingFeeInCents(order: ShippingOrder): number {
+function shippingFeeCents(order: Order): number {
   return order.isInternational
-    ? order.totalInCents >= 10_000
-      ? 0
-      : 2_500
-    : order.totalInCents >= 5_000
+    ? 2500
+    : order.isMember || order.subtotalCents >= 5000
       ? 0
       : 500;
 }
 ```
 
-Prefer explicit branches whose decision order is immediately visible:
+### After
 
 ```ts
-function calculateShippingFeeInCents(order: ShippingOrder): number {
-  if (order.isInternational && order.totalInCents >= 10_000) return 0;
-  if (order.isInternational) return 2_500;
-  if (order.totalInCents >= 5_000) return 0;
-  return 500;
+interface Order {
+  isInternational: boolean;
+  isMember: boolean;
+  subtotalCents: number;
+}
+
+function shippingFeeCents(order: Order): number {
+  if (order.isInternational) return 2500;
+
+  const qualifiesForFreeShipping = order.isMember || order.subtotalCents >= 5000;
+  return qualifiesForFreeShipping ? 0 : 500;
 }
 ```
+
+Both versions use the same three rates. The final conditional now expresses a single choice. Keep the name local while the policy is used only here. Check domestic orders on both sides of the threshold and an international member order.
+
+## Keep the order of work visible
+
+- Read the entry point as a sequence of decisions and effects. Inline one-use helpers that only fetch a property or forward an argument. Keep helpers that own a policy or a meaningful operation.
+- Use a direct loop when a chain of collection operations hides branching, repeated work, or accumulation. A single filter or map often says exactly what the code does.
+- Keep dependent operations in order. For concurrent work, show where tasks start, where results join, and what happens if one fails. Preserve concurrency, cancellation, and cleanup when flattening a flow.

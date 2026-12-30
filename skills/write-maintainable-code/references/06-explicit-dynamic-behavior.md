@@ -1,138 +1,53 @@
 # Explicit Dynamic Behavior
 
-Keep behavior selection, dependency wiring, and runtime effects visible. In the face of ambiguity, refuse the temptation to guess: validate dynamic input and reject unknown cases explicitly. A maintainer should understand how code is chosen and invoked without relying on import side effects, hidden registration, or unusual language knowledge.
+A maintainer should be able to find which behavior runs, how it was selected, and when it takes effect. Keep registration in a visible setup path. Imports, decorators, and constructors that silently register work make execution depend on initialization order.
 
-Treat portability as a tiebreaker, not a ban. When alternatives are equally clear, prefer familiar constructs with explicit semantics that transfer across languages. Use a language-specific or advanced feature when it materially reduces complexity, fits the repository, and remains understandable in its local context.
+## Closed choices with different inputs
 
-## Prefer
-
-- Direct calls and visible dependency wiring.
-- Declarative configuration with explicit execution.
-- Plain data, functions, enums or tagged unions, branches, and loops when they express the behavior clearly.
-- Validation where untyped or external data enters the system.
-- Explicit rejection of unknown cases instead of undefined behavior.
-- Exhaustive branches for closed sets of variants.
-- Explicit `switch` or `if` statements for behavior dispatch.
-- Lookup tables for static data mappings, not action, rule, or strategy dispatch.
-
-## Avoid
-
-- Registration through import side effects.
-- String-based dispatch without input validation.
-- Action, rule, or strategy maps that hide behavior behind dynamic lookup.
-- Decorators or metaprogramming that hide ownership or execution order.
-- Prototype mutation, metaclasses, or dynamic method synthesis when a direct construct works.
-- Runtime-heavy pipelines when a direct branch or loop is clearer.
-- Type-level machinery that is harder to understand than the data it describes.
-- Advanced features used for novelty rather than lower total cognitive load.
-
-## Design and Review Check
-
-Use these questions while designing dynamic behavior and reviewing the implementation:
-
-- Can a reader see how behavior is selected, wired, and invoked?
-- Is dynamic input validated before dispatch?
-- Do unknown cases fail explicitly and diagnostically?
-- Is every closed variant handled exhaustively?
-- Does the advanced feature reduce more complexity than it adds?
-- When alternatives are equally clear, does the design use the more familiar and portable construct?
-
-## Examples
-
-### Example: Closed Variants
-
-Avoid behavior scattered through an inheritance hierarchy:
+Keep each variant's input next to the branch that uses it. Narrow the tag and let the compiler check the remaining cases.
 
 ```ts
-abstract class Shape {
-  abstract area(): number;
-}
+type TextChange =
+  | { kind: "append"; text: string }
+  | { kind: "replace"; text: string }
+  | { kind: "clear" };
 
-class Circle extends Shape {
-  constructor(readonly radius: number) {
-    super();
-  }
-
-  area(): number {
-    return Math.PI * this.radius ** 2;
-  }
-}
-
-class Square extends Shape {
-  constructor(readonly side: number) {
-    super();
-  }
-
-  area(): number {
-    return this.side ** 2;
-  }
-}
-```
-
-Prefer explicit variants, centralized dispatch, and an exhaustive failure path:
-
-```ts
-type Shape =
-  | { kind: "circle"; radius: number }
-  | { kind: "square"; side: number };
-
-function assertNever(value: never): never {
-  throw new Error(`Unsupported shape: ${JSON.stringify(value)}`);
-}
-
-function calculateArea(shape: Shape): number {
-  switch (shape.kind) {
-    case "circle":
-      return Math.PI * shape.radius ** 2;
-    case "square":
-      return shape.side ** 2;
+function applyChange(current: string, change: TextChange): string {
+  switch (change.kind) {
+    case "append":
+      return current + change.text;
+    case "replace":
+      return change.text;
+    case "clear":
+      return "";
     default:
-      return assertNever(shape);
+      change satisfies never;
+      throw new Error("Unsupported text change");
   }
 }
 ```
 
-### Example: Explicit Behavior Dispatch
+Add a variant without a branch. The `never` check should fail at compile time. A default throw alone would only catch the omission at runtime. Validate external data before dispatch. The type check cannot validate a payload at runtime.
 
-Given a closed set of payment variants:
+## Uniform operations
+
+Prefer a direct branch when cases differ in control flow, effects, or error handling. A fixed table can also make selection explicit when every entry has the same contract and the entire mapping fits in one place.
 
 ```ts
-type PaymentKind = "card" | "paypal";
+type Direction = "ascending" | "descending";
 
-interface Payment {
-  kind: PaymentKind;
-  amountInCents: number;
+const compareNumbers = {
+  ascending: (a, b) => a - b,
+  descending: (a, b) => b - a,
+} satisfies Record<Direction, (a: number, b: number) => number>;
+
+function sortNumbers(values: readonly number[], direction: Direction): number[] {
+  return [...values].sort(compareNumbers[direction]);
 }
 ```
 
-Avoid hiding action dispatch behind a strategy map:
+Here the keys are closed and the comparators operate on finite numbers. A new direction requires a new entry. Both examples use TypeScript 4.9 or later for `satisfies`. Avoid indexing a handler table with an unchecked string or spreading registration across modules.
 
-```ts
-type PaymentHandler = (payment: Payment) => Promise<void>;
+## Open extension points
 
-const paymentHandlers: Record<Payment["kind"], PaymentHandler> = {
-  card: handleCard,
-  paypal: handlePayPal,
-};
-
-async function dispatchPayment(payment: Payment): Promise<void> {
-  await paymentHandlers[payment.kind](payment);
-}
-```
-
-Prefer an explicit and exhaustive branch:
-
-```ts
-async function dispatchPayment(payment: Payment): Promise<void> {
-  switch (payment.kind) {
-    case "card":
-      await handleCard(payment);
-      return;
-    case "paypal":
-      await handlePayPal(payment);
-      return;
-    default:
-      throw new Error("Unsupported payment kind");
-  }
-}
-```
+Use a registry only when implementations really are supplied independently. Register them explicitly, define what happens for duplicate and unknown keys, and keep the order observable. Reject unsupported inputs before invoking an effect. Prefer ordinary calls over reflection, prototype mutation, and runtime method synthesis when they express the same behavior.

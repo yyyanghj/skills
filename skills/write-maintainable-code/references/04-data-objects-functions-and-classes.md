@@ -1,138 +1,54 @@
 # Data, Objects, Functions, and Classes
 
-Separate data and behavior by default. Keep data in plain values or objects and implement stateless behavior with standalone functions. Do not upgrade plain data into a class merely because operations validate, normalize, resolve, or transform it.
+Model which states can exist before choosing how to organize methods. Each impossible combination allowed by the model forces every consumer to defend against it.
 
-Use a class only when an instance must own state, identity, lifecycle, resources, or invariants across operations. Treat a justified class like a Go or Rust struct with methods: a container for state and invariants, not an inheritance-based domain model.
+## Represent mutually exclusive states directly
 
-## Prefer
-
-- Plain objects for data and standalone functions for behavior.
-- Regular or factory functions for constructing values.
-- Behavior functions that take the primary value first, such as `updateUser(user, patch)`.
-- Related data types and functions grouped in a module with a small public API.
-- A class when an instance owns meaningful identity or lifecycle rules.
-- A class for internal mutable state, caches, subscriptions, connections, transactions, or resources that require cleanup.
-- Class encapsulation when it must keep private state and invariants consistent across operations.
-- Composition and explicit dependency passing over inheritance.
-
-## Avoid
-
-- Classes used only as namespaces or containers for plain data.
-- `new User(...)` and instance methods when plain values and functions express the same model directly.
-- Inheritance hierarchies, abstract base classes, parent hooks, template methods, or `is-a` classification models.
-- Polymorphism introduced before real substitutable implementations exist.
-- Constructors that hide I/O or other important setup work.
-- Decorators, dependency-injection frameworks, or mixins used as default organization tools.
-- Cyclic object graphs introduced only for convenience; when the domain is genuinely cyclic, account for lifetime, serialization, debugging, and retained memory.
-
-## Design and Review Check
-
-Use these questions while designing the model and reviewing the implementation:
-
-- Are data shapes visible and separate from stateless behavior?
-- Would a plain value plus standalone functions be easier to understand and test?
-- If a class is proposed, what state, identity, lifecycle, resource, or invariant does the instance own?
-- Does the class look like a state container with methods, or the root of an inheritance model?
-- Are dependencies and I/O explicit rather than hidden in construction or decorators?
-- Could composition replace inheritance without losing a real contract?
-
-## Examples
-
-### Example: Options Stay as Plain Data
-
-Given external options with this shape:
+For a single request, only success carries a value and only failure carries an error. Independent flags and optional fields let a request be both pending and complete. A tagged union describes exactly what each reader can rely on.
 
 ```ts
-interface BuildOptions {
-  rootDir: string;
-  minify?: boolean;
-}
+type RequestState =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "ready"; count: number }
+  | { status: "failed"; error: Error };
 
-interface ResolvedConfig {
-  rootDir: string;
-  minify: boolean;
-}
-
-declare const input: BuildOptions;
-```
-
-Avoid upgrading external options into a class only to attach stateless operations:
-
-```ts
-class BuildOptions {
-  constructor(
-    readonly rootDir: string,
-    readonly minify?: boolean,
-  ) {}
-
-  validate(): string[] {
-    return this.rootDir.trim() ? [] : ["rootDir is required"];
-  }
-
-  resolve(): ResolvedConfig {
-    return {
-      rootDir: this.rootDir,
-      minify: this.minify ?? false,
-    };
+function describeRequest(state: RequestState): string {
+  switch (state.status) {
+    case "idle":
+      return "No request yet";
+    case "loading":
+      return "Loading";
+    case "ready":
+      return String(state.count);
+    case "failed":
+      return state.error.message;
   }
 }
-
-const options = new BuildOptions(input.rootDir, input.minify);
-const errors = options.validate();
-const config = options.resolve();
 ```
 
-Prefer keeping the options as data and passing them to explicit behavior functions:
+Zero is a valid result. The tag determines whether a count exists. If the UI must retain a previous result during refresh, model that state explicitly. The union constrains individual values. The code accepting responses must still prevent a stale response from replacing a newer result.
+
+## Keep lifecycle rules with the resource owner
+
+Default to plain data, factory functions when needed, and standalone operations that take the primary value first. Group related types and operations in a module. Avoid classes used as namespaces and inheritance hierarchies for shared behavior.
+
+Use a class only when an instance must own state, identity, resources, or a lifecycle across calls. Here several event listeners share a lifetime. One signal is enough to remove them all, even if the caller no longer holds their individual references.
 
 ```ts
-function validateOptions(options: BuildOptions): string[] {
-  return options.rootDir.trim() ? [] : ["rootDir is required"];
-}
+class SubscriptionGroup {
+  private readonly controller = new AbortController();
 
-function resolveConfig(options: BuildOptions): ResolvedConfig {
-  return {
-    rootDir: options.rootDir,
-    minify: options.minify ?? false,
-  };
-}
-
-const errors = validateOptions(input);
-const config = resolveConfig(input);
-```
-
-### Example: Class with Lifecycle State
-
-Avoid separate functions plus shared mutable state for a resource lifecycle:
-
-```ts
-let socket: WebSocket | null = null;
-
-function connect(url: string): void {
-  socket = new WebSocket(url);
-}
-
-function close(): void {
-  socket?.close();
-  socket = null;
-}
-```
-
-Prefer a class when each instance owns the resource and its invariant:
-
-```ts
-class WebSocketSession {
-  private socket: WebSocket | null = null;
-
-  constructor(private readonly url: string) {}
-
-  connect(): void {
-    if (this.socket) return;
-    this.socket = new WebSocket(this.url);
+  subscribe(target: EventTarget, event: string, listener: EventListener): void {
+    const { signal } = this.controller;
+    if (signal.aborted) throw new Error("Subscription group is closed");
+    target.addEventListener(event, listener, { signal });
   }
 
   close(): void {
-    this.socket?.close();
-    this.socket = null;
+    this.controller.abort();
   }
 }
 ```
+
+Keep setup explicit. Pass dependencies directly and avoid I/O hidden in constructors or decorators. Prefer composition and narrow contracts to parent hooks or abstract base classes.

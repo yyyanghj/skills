@@ -1,106 +1,66 @@
 # Simple and Predictable Functions
 
-A function should do one coherent thing. Prefer small functions with one clear responsibility, but accept a longer linear function when the work itself is one cohesive unit. Do not split code merely to reduce line count.
+A reader should be able to reason from a function's inputs and the contracts it calls. Identify what it reads, what it changes, and what result it promises. A cohesive function can be long. Extract a step when its name and contract let the reader skip the implementation.
 
-Make inputs, outputs, state, and side effects obvious. Prefer the same input to produce the same result unless the function clearly exists to perform an effect.
+## Separate independent choices
 
-## Prefer
-
-- Small functions with one clear responsibility.
-- Pure functions for business rules and data transformations.
-- Explicit parameters and return values instead of hidden shared state.
-- New values by default; keep mutation local and explicit when it is simpler.
-- Long linear functions when the logic is one coherent unit.
-- A helper for a stable sub-responsibility, behavior repeated across current callers, or separately meaningful policy.
-- A helper or seam that isolates an unstable dependency such as an SDK, clock, filesystem, or network client.
-- Collection helpers only when they are clearer than a direct loop.
-
-## Avoid
-
-- Mixing calculation with unrelated logging, analytics, persistence, or UI effects.
-- Reading mutable module globals or singletons implicitly.
-- Mutating inputs without an explicit API contract.
-- Functions that combine unrelated responsibilities only because they run in sequence.
-- Splitting a coherent function solely to reduce its length.
-- Helpers that only rename, forward, or hide one local expression.
-- Extracting a helper before its responsibility or reuse pattern is clear.
-
-## Design and Review Check
-
-Use these questions while designing functions and reviewing the implementation:
-
-- Can the function's coherent responsibility be described in one sentence?
-- Are its inputs, outputs, state, and effects explicit?
-- If the function is long, is the logic still linear and one cohesive unit?
-- If a helper is proposed, what stable responsibility, repeated behavior, policy, or boundary does it own?
-- Would inlining the helper make the parent function easier to understand?
-- Can business calculations be tested without infrastructure?
-
-## Examples
-
-### Example: Extract a Meaningful Calculation
-
-Avoid mixing a reusable calculation with an unrelated effect:
+A list can hide archived items and show newest items first. Changing sort direction should never change which items appear. Treat filtering and ordering as independent decisions. A mode for each combination makes the caller learn four names for two choices.
 
 ```ts
-function priceOrder(order: Order, taxRate: number): Order {
-  const subtotal = order.items.reduce((sum, item) => sum + item.price, 0);
-  const pricedOrder = {
-    ...order,
-    subtotal,
-    total: subtotal * (1 + taxRate),
-  };
+interface Note {
+  id: string;
+  createdAtMs: number;
+  isArchived: boolean;
+}
 
-  analytics.track("order_priced", { orderId: order.id });
-  return pricedOrder;
+interface ListOptions {
+  includeArchived: boolean;
+  order: "oldest" | "newest";
+}
+
+function listNotes(notes: readonly Note[], options: ListOptions): Note[] {
+  const visible = notes.filter(
+    (note) => options.includeArchived || !note.isArchived,
+  );
+
+  if (options.order === "oldest") {
+    return visible.sort((a, b) => a.createdAtMs - b.createdAtMs);
+  }
+  return visible.sort((a, b) => b.createdAtMs - a.createdAtMs);
 }
 ```
 
-Prefer extracting the coherent calculation and keeping the effect visible at the call site:
+The filter creates a new array even when all notes are visible. Sorting it leaves the caller's order intact. Sorting ascending and then reversing would also reverse ties. Keep the input order for equal timestamps in both directions.
+
+## Keep effects at the point of coordination
+
+Compute decisions from explicit inputs. Read the clock, access storage, and report outcomes where the order of effects is visible. Capture a value once when a decision needs a consistent view of it.
 
 ```ts
-function calculateOrderPrice(order: Order, taxRate: number): Order {
-  const subtotal = order.items.reduce((sum, item) => sum + item.price, 0);
-
-  return {
-    ...order,
-    subtotal,
-    total: subtotal * (1 + taxRate),
-  };
+interface Draft {
+  title: string;
+  body: string;
 }
 
-const pricedOrder = calculateOrderPrice(order, taxRate);
-analytics.track("order_priced", { orderId: order.id });
-```
-
-### Example: Keep a Coherent Transformation Together
-
-Avoid one-use helpers that fragment a simple transformation:
-
-```ts
-function normalizeName(input: UserInput): string {
-  return input.name.trim();
+interface DraftStore {
+  save(draft: Draft): Promise<void>;
 }
 
-function normalizeEmail(input: UserInput): string {
-  return input.email.trim().toLowerCase();
-}
+async function saveDraft(
+  draft: Draft,
+  store: DraftStore,
+  onSaved: () => void,
+): Promise<void> {
+  const title = draft.title.trim();
+  if (!title) throw new Error("Title is required");
 
-function normalizeUser(input: UserInput): User {
-  return {
-    name: normalizeName(input),
-    email: normalizeEmail(input),
-  };
+  await store.save({ ...draft, title });
+  onSaved();
 }
 ```
 
-Prefer the longer but still linear and cohesive function:
+Only a successful write triggers the notification. If the notification throws, the write has already completed. Retrying the whole operation could repeat that write. Keep the effects distinct when deciding how to recover.
 
-```ts
-function normalizeUser(input: UserInput): User {
-  const name = input.name.trim();
-  const email = input.email.trim().toLowerCase();
+## Decide what belongs together
 
-  return { name, email };
-}
-```
+Keep a transformation near its only caller while its meaning depends on the surrounding steps. Pull it out when it becomes an independently testable rule. Avoid implicit reads of mutable globals and undocumented mutation of inputs. Local mutation is fine when the caller cannot observe intermediate states.

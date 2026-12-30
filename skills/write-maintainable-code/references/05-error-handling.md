@@ -1,96 +1,53 @@
 # Error Handling
 
-Treat failure as part of the API contract. Distinguish expected absence, recoverable failure, and unexpected failure so callers can tell what happened and what they may do next.
+Decide what the caller can rely on when an operation fails. A missing result, a known rejection, and an unknown outcome support different decisions. Preserve the distinction through the API.
 
-Errors should never pass silently unless explicitly silenced. Handle an error at the closest boundary that can make a meaningful decision about retry, translation, fallback, logging, or user communication. Otherwise preserve the original failure and let it propagate.
+## Give absence a precise meaning
 
-## Prefer
-
-- `null`, `undefined`, or a union for expected absence when that matches repository conventions.
-- A result type when callers must handle an expected failure explicitly.
-- Exceptions for failures the current operation cannot recover from.
-- Catching at the boundary that owns retry, translation, fallback, logging, or user messaging.
-- Preserving the original error as `cause` when adding context.
-- Explicit retry policies that account for idempotency, limits, and backoff.
-
-## Avoid
-
-- Exceptions used for ordinary branching.
-- Catching an error only to return fake success, absence, or a vague fallback.
-- Converting unrelated failures into the same result.
-- Retrying non-idempotent operations without an explicit safety policy.
-- Catching before the code can make a meaningful recovery decision.
-- Swallowing the original error while adding context.
-- Introducing a custom result wrapper when the repository already has a pattern.
-
-## Design and Review Check
-
-Use these questions while designing the error contract and reviewing the implementation:
-
-- Is the outcome expected absence, recoverable failure, or an invariant violation?
-- Can the caller distinguish the relevant failure cases?
-- Which boundary owns retry, translation, fallback, logging, or user communication?
-- Can the current layer actually recover, or should the error propagate?
-- Are the original error details preserved?
-- Is every retry safe for the operation being repeated?
-
-## Examples
-
-### Example: Absence Is Not Every Failure
-
-Suppose `404` means an expected missing user while network and server failures are exceptional.
-
-Avoid collapsing every failure into absence:
+For this endpoint, 404 means the description is absent. A successful response contains text, including the empty string. A network error, a failed body read, and any other non-success status must remain failures.
 
 ```ts
-async function getUser(id: string): Promise<User | null> {
-  try {
-    const response = await fetch(`/api/users/${id}`);
-    return parseUser(await response.json());
-  } catch {
-    return null;
-  }
-}
-```
-
-Prefer encoding the contract explicitly:
-
-```ts
-async function getUser(id: string): Promise<User | null> {
-  const response = await fetch(`/api/users/${id}`);
-
+async function loadDescription(url: URL): Promise<string | null> {
+  const response = await fetch(url);
   if (response.status === 404) return null;
   if (!response.ok) {
-    throw new Error(`Failed to load user: HTTP ${response.status}`);
+    throw new Error(`Could not load description (HTTP ${response.status})`);
   }
 
-  const payload: unknown = await response.json();
-  return parseUser(payload);
+  return response.text();
 }
 ```
 
-### Example: Preserve the Original Cause
+Catching every exception and returning `null` would tell callers that a description is missing even when its existence is unknown. Let failures propagate until a caller can decide what to do.
 
-Avoid replacing a diagnostic failure with a context-free error:
+## Treat errors as values when callers need to inspect them
+
+Use the existing error model. For an expected rejection that changes the next action, preserve a machine-readable reason. Use a result union when callers need to handle each outcome explicitly. Keep unexpected faults on the repository's normal error path.
 
 ```ts
-async function loadConfig(path: string): Promise<Config> {
-  try {
-    return parseConfig(await readFile(path, "utf8"));
-  } catch {
-    throw new Error("Failed to load config");
+type Reservation =
+  | { ok: true; remaining: number }
+  | { ok: false; reason: "insufficient-stock"; available: number };
+
+function calculateReservation(available: number, requested: number): Reservation {
+  if (!Number.isSafeInteger(available) || available < 0) {
+    throw new RangeError("Invalid stock count");
   }
+  if (!Number.isSafeInteger(requested) || requested <= 0) {
+    throw new RangeError("Invalid request quantity");
+  }
+
+  if (requested > available) {
+    return { ok: false, reason: "insufficient-stock", available };
+  }
+  return { ok: true, remaining: available - requested };
 }
 ```
 
-Prefer adding useful context while preserving the cause:
+This calculation makes no writes. A rejected request reports current availability. Invalid counts violate the input contract. Keep the two cases distinct even if the UI eventually displays a message for both.
 
-```ts
-async function loadConfig(path: string): Promise<Config> {
-  try {
-    return parseConfig(await readFile(path, "utf8"));
-  } catch (error) {
-    throw new Error(`Failed to load config: ${path}`, { cause: error });
-  }
-}
-```
+## Recover where the decision belongs
+
+- Validate known preconditions before irreversible work. Release owned resources on every exit, even when another layer handles recovery.
+- Add context where it explains the failed operation. Preserve the original cause, for example with `new Error(message, { cause: error })`. Avoid logging the same failure at every layer.
+- After a timeout, a write may already have succeeded. Reconcile the result or use a supported idempotency key before replaying. Limit retries to transient failures, use backoff, and respect cancellation.
