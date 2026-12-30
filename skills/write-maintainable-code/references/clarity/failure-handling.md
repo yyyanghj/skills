@@ -1,4 +1,4 @@
-# Error Handling
+# Make failure part of the contract
 
 Decide what the caller can rely on when an operation fails. A missing result, a known rejection, and an unknown outcome support different decisions. Preserve the distinction through the API.
 

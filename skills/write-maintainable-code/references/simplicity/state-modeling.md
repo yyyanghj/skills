@@ -1,10 +1,10 @@
-# Data, Objects, Functions, and Classes
+# Model valid states
 
 Model which states can exist before choosing how to organize methods. Each impossible combination allowed by the model forces every consumer to defend against it.
 
 ## Represent mutually exclusive states directly
 
-For a single request, only success carries a value and only failure carries an error. Independent flags and optional fields let a request be both pending and complete. A tagged union describes exactly what each reader can rely on.
+For a single request, only success carries a value and only failure carries an error. Independent flags and optional fields let a request be both pending and complete. Use one tag so readers can rely on the fields associated with each branch.
 
 ```ts
 type RequestState =

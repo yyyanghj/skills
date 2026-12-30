@@ -1,8 +1,37 @@
-# Explicit Dynamic Behavior
+# Make behavior explicit
 
-A maintainer should be able to find which behavior runs, how it was selected, and when it takes effect. Keep registration in a visible setup path. Imports, decorators, and constructors that silently register work make execution depend on initialization order.
+A caller needs to see which dependencies affect a decision, what an operation changes, and when those effects occur. Make defaults and overrides discoverable. Keep registration in an explicit setup path so importing a module cannot silently change behavior.
 
-## Closed choices with different inputs
+## Show when a write becomes observable
+
+Compute decisions from explicit inputs. Read the clock, access storage, and report outcomes where the order of effects is visible. Capture a value once when a decision needs a consistent view of it.
+
+```ts
+interface Draft {
+  title: string;
+  body: string;
+}
+
+interface DraftStore {
+  save(draft: Draft): Promise<void>;
+}
+
+async function saveDraft(
+  draft: Draft,
+  store: DraftStore,
+  onSaved: () => void,
+): Promise<void> {
+  const title = draft.title.trim();
+  if (!title) throw new Error("Title is required");
+
+  await store.save({ ...draft, title });
+  onSaved();
+}
+```
+
+The caller supplies the store and the notification. Only a successful write triggers the notification. If the notification throws, the write has already completed. Retrying the whole operation could repeat that write. Keep the effects distinct when deciding how to recover.
+
+## Select behavior explicitly
 
 Keep each variant's input next to the branch that uses it. Narrow the tag and let the compiler check the remaining cases.
 

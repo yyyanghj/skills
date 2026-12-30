@@ -1,6 +1,6 @@
 # TypeScript Conventions
 
-Apply the priority in SKILL.md. Keep project conventions and existing public contracts intact. Avoid unrelated style edits.
+Follow the precedence in SKILL.md. Keep project conventions and existing public contracts intact. Avoid unrelated style edits.
 
 ## Make the contract easy to read
 
